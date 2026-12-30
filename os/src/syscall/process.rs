@@ -67,7 +67,11 @@ pub fn sys_exec(path: *const u8) -> isize {
 /// If there is not a child process whose pid is same as given, return -1.
 /// Else if there is a child process but it is still running, return -2.
 pub fn sys_waitpid(pid: isize, exit_code_ptr: *mut i32) -> isize {
-    trace!("kernel::pid[{}] sys_waitpid [{}]", current_task().unwrap().pid.0, pid);
+    trace!(
+        "kernel::pid[{}] sys_waitpid [{}]",
+        current_task().unwrap().pid.0,
+        pid
+    );
     let task = current_task().unwrap();
     // find a child process
 
@@ -106,29 +110,42 @@ pub fn sys_waitpid(pid: isize, exit_code_ptr: *mut i32) -> isize {
 /// HINT: You might reimplement it with virtual memory management.
 /// HINT: What if [`TimeVal`] is splitted by two pages ?
 pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_get_time NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    let owner = current_task().unwrap();
+    let mut inner = owner.inner_exclusive_access();
+    let memory = &mut inner.memory_set;
+    let us = crate::timer::get_time_us();
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&(us / 1_000_000).to_ne_bytes());
+    bytes[8..].copy_from_slice(&(us % 1_000_000).to_ne_bytes());
+    let mut dst = [core::ptr::null_mut(); 16];
+    for (i, p) in dst.iter_mut().enumerate() {
+        let Some(addr) = memory.user_byte((_ts as usize).saturating_add(i), true) else {
+            return -1;
+        };
+        *p = addr;
+    }
+    for (p, b) in dst.into_iter().zip(bytes) {
+        unsafe {
+            p.write(b);
+        }
+    }
+    0
 }
 
 /// YOUR JOB: Implement mmap.
 pub fn sys_mmap(_start: usize, _len: usize, _port: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_mmap NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    let owner = current_task().unwrap();
+    let mut inner = owner.inner_exclusive_access();
+    let memory = &mut inner.memory_set;
+    memory.change_mapping(_start, _len, Some(_port))
 }
 
 /// YOUR JOB: Implement munmap.
 pub fn sys_munmap(_start: usize, _len: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_munmap NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    let owner = current_task().unwrap();
+    let mut inner = owner.inner_exclusive_access();
+    let memory = &mut inner.memory_set;
+    memory.change_mapping(_start, _len, None)
 }
 
 /// change data segment size
@@ -144,18 +161,29 @@ pub fn sys_sbrk(size: i32) -> isize {
 /// YOUR JOB: Implement spawn.
 /// HINT: fork + exec =/= spawn
 pub fn sys_spawn(_path: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_spawn NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    let path = translated_str(current_user_token(), _path);
+    let Some(data) = get_app_data_by_name(path.as_str()) else {
+        return -1;
+    };
+    let parent = current_task().unwrap();
+    let child = Arc::new(crate::task::TaskControlBlock::new(data));
+    let pid = child.getpid();
+    {
+        let mut state = child.inner_exclusive_access();
+        let mut owner = parent.inner_exclusive_access();
+        state.parent = Some(Arc::downgrade(&parent));
+        state.stride = owner.stride;
+        owner.children.push(child.clone());
+    }
+    add_task(child);
+    pid as isize
 }
 
 // YOUR JOB: Set task priority.
 pub fn sys_set_priority(_prio: isize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_set_priority NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    if _prio < 2 {
+        return -1;
+    }
+    current_task().unwrap().inner_exclusive_access().priority = _prio as usize;
+    _prio
 }
