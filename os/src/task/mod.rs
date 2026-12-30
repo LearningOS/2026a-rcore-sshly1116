@@ -10,6 +10,7 @@
 //! might not be what you expect.
 
 mod context;
+pub(crate) mod deadlock;
 mod id;
 mod manager;
 mod process;
@@ -26,7 +27,7 @@ use crate::timer::remove_timer;
 use alloc::{sync::Arc, vec::Vec};
 use lazy_static::*;
 use manager::fetch_task;
-use process::ProcessControlBlock;
+pub(crate) use process::ProcessControlBlock;
 use switch::__switch;
 
 pub use context::TaskContext;

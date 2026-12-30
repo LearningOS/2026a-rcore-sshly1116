@@ -31,6 +31,9 @@ impl TaskControlBlock {
 }
 
 pub struct TaskControlBlockInner {
+    /// Relative scheduling weight and accumulated virtual runtime.
+    pub(crate) priority: usize,
+    pub(crate) stride: u128,
     pub res: Option<TaskUserRes>,
     /// The physical page number of the frame where the trap context is placed
     pub trap_cx_ppn: PhysPageNum,
@@ -73,6 +76,8 @@ impl TaskControlBlock {
                     res: Some(res),
                     trap_cx_ppn,
                     task_cx: TaskContext::goto_trap_return(kstack_top),
+                    priority: 16,
+                    stride: 0,
                     task_status: TaskStatus::Ready,
                     exit_code: None,
                 })

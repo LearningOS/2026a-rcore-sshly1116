@@ -439,3 +439,77 @@ pub fn remap_test() {
         .executable(),);
     println!("remap_test passed!");
 }
+
+impl MemorySet {
+    pub(crate) fn user_byte(&self, addr: usize, write: bool) -> Option<*mut u8> {
+        if addr >= 1usize << 38 {
+            return None;
+        }
+        let va = VirtAddr::from(addr);
+        let pte = self.translate(va.floor())?;
+        let required = PTEFlags::V | PTEFlags::U | if write { PTEFlags::W } else { PTEFlags::R };
+        if !pte.flags().contains(required) {
+            return None;
+        }
+        Some(&mut pte.ppn().get_bytes_array()[va.page_offset()])
+    }
+    pub(crate) fn change_mapping(
+        &mut self,
+        start: usize,
+        len: usize,
+        prot: Option<usize>,
+    ) -> isize {
+        if start % PAGE_SIZE != 0 || matches!(prot, Some(0 | 8..)) {
+            return -1;
+        }
+        let Some(end) = start.checked_add(len).filter(|&e| e <= 1usize << 38) else {
+            return -1;
+        };
+        if len == 0 {
+            return 0;
+        }
+        let first = start / PAGE_SIZE;
+        let last = (end - 1) / PAGE_SIZE + 1;
+        // Preflight the entire range before touching any page.
+        for i in first..last {
+            let vpn = VirtAddr::from(i * PAGE_SIZE).floor();
+            let valid = self.translate(vpn).filter(|p| p.is_valid());
+            if prot.is_some() {
+                if valid.is_some() {
+                    return -1;
+                }
+            } else if !valid.is_some_and(|p| p.flags().contains(PTEFlags::U)) {
+                return -1;
+            }
+        }
+        if let Some(bits) = prot {
+            let perm = MapPermission::U | MapPermission::from_bits_truncate((bits << 1) as u8);
+            self.insert_framed_area(start.into(), end.into(), perm);
+        } else {
+            // Preserve the left/right fragments and transfer ownership of their frames.
+            let lo = VirtAddr::from(start).floor();
+            let hi = VirtAddr::from(end).ceil();
+            for mut area in core::mem::take(&mut self.areas) {
+                let a = area.vpn_range.get_start();
+                let b = area.vpn_range.get_end();
+                if a >= hi || b <= lo {
+                    self.areas.push(area);
+                    continue;
+                }
+                for vpn in VPNRange::new(a.max(lo), b.min(hi)) {
+                    area.unmap_one(&mut self.page_table, vpn);
+                }
+                if b > hi {
+                    let mut right = MapArea::new(hi.into(), b.into(), area.map_type, area.map_perm);
+                    right.data_frames = area.data_frames.split_off(&hi);
+                    self.areas.push(right);
+                }
+                if a < lo {
+                    area.vpn_range = VPNRange::new(a, lo);
+                    self.areas.push(area);
+                }
+            }
+        }
+        0
+    }
+}
