@@ -29,6 +29,11 @@ use process::*;
 
 /// handle syscall exception with `syscall_id` and other arguments
 pub fn syscall(syscall_id: usize, args: [usize; 3]) -> isize {
+    crate::task::with_current(|task, _| {
+        if let Some(counter) = task.calls.get_mut(syscall_id) {
+            *counter = counter.saturating_add(1);
+        }
+    });
     match syscall_id {
         SYSCALL_WRITE => sys_write(args[0], args[1] as *const u8, args[2]),
         SYSCALL_EXIT => sys_exit(args[0] as i32),

@@ -40,6 +40,26 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
 
 // TODO: implement the syscall
 pub fn sys_trace(_trace_request: usize, _id: usize, _data: usize) -> isize {
-    trace!("kernel: sys_trace");
-    -1
+    crate::task::with_current(|task, index| {
+        let (request, id, data) = (_trace_request, _id, _data);
+        if request == 2 {
+            return task.calls.get(id).map_or(-1, |&count| count as isize);
+        }
+        if request > 1 {
+            return -1;
+        }
+        if !crate::loader::app_byte(index, id) {
+            return -1;
+        }
+        let ptr = id as *mut u8;
+        // The address belongs to the current task and has the required access.
+        unsafe {
+            if request == 0 {
+                ptr.read_volatile() as isize
+            } else {
+                ptr.write_volatile(data as u8);
+                0
+            }
+        }
+    })
 }

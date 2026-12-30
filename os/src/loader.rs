@@ -101,3 +101,9 @@ pub fn init_app_cx(app_id: usize) -> usize {
         USER_STACK[app_id].get_sp(),
     ))
 }
+
+pub(crate) fn app_byte(index: usize, addr: usize) -> bool {
+    let sp = USER_STACK[index].get_sp();
+    let base = APP_BASE_ADDRESS + index * APP_SIZE_LIMIT;
+    (base..base + APP_SIZE_LIMIT).contains(&addr) || (sp - USER_STACK_SIZE..sp).contains(&addr)
+}
