@@ -77,27 +77,49 @@ pub fn sys_close(fd: usize) -> isize {
 
 /// YOUR JOB: Implement fstat.
 pub fn sys_fstat(_fd: usize, _st: *mut Stat) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_fstat NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    let owner = current_task().unwrap();
+    let inner = owner.inner_exclusive_access();
+    let Some(stat) = inner
+        .fd_table
+        .get(_fd)
+        .and_then(Option::as_ref)
+        .and_then(|f| f.stat())
+    else {
+        return -1;
+    };
+    // Stat has C layout, with all padding fields initialized.
+    let len = core::mem::size_of::<Stat>();
+    let bytes = unsafe { core::slice::from_raw_parts(&stat as *const _ as *const u8, len) };
+    let base = _st as usize;
+    if (0..len).any(|i| {
+        inner
+            .memory_set
+            .user_byte(base.saturating_add(i), true)
+            .is_none()
+    }) {
+        return -1;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        unsafe {
+            inner.memory_set.user_byte(base + i, true).unwrap().write(b);
+        }
+    }
+    0
 }
 
 /// YOUR JOB: Implement linkat.
 pub fn sys_linkat(_old_name: *const u8, _new_name: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_linkat NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    let token = current_user_token();
+    let old = translated_str(token, _old_name);
+    let new = translated_str(token, _new_name);
+    if crate::fs::inode::ROOT_INODE.link(&old, &new) {
+        0
+    } else {
+        -1
+    }
 }
 
 /// YOUR JOB: Implement unlinkat.
 pub fn sys_unlinkat(_name: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_unlinkat NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    crate::fs::inode::unlink(&translated_str(current_user_token(), _name))
 }

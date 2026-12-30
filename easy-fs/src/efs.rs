@@ -149,3 +149,9 @@ impl EasyFileSystem {
         )
     }
 }
+
+impl EasyFileSystem {
+    pub(crate) fn release_inode(&mut self, id: u32) {
+        self.inode_bitmap.dealloc(&self.block_device, id as usize);
+    }
+}

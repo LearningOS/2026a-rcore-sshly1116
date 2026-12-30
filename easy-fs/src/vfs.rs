@@ -52,7 +52,7 @@ impl Inode {
                 disk_inode.read_at(DIRENT_SZ * i, dirent.as_bytes_mut(), &self.block_device,),
                 DIRENT_SZ,
             );
-            if dirent.name() == name {
+            if !name.is_empty() && dirent.name() == name {
                 return Some(dirent.inode_id() as u32);
             }
         }
@@ -92,6 +92,9 @@ impl Inode {
     }
     /// Create inode under current inode by name
     pub fn create(&self, name: &str) -> Option<Arc<Inode>> {
+        if name.is_empty() || name.len() > 27 {
+            return None;
+        }
         let mut fs = self.fs.lock();
         let op = |root_inode: &DiskInode| {
             // assert it is a directory
@@ -150,7 +153,9 @@ impl Inode {
                     disk_inode.read_at(i * DIRENT_SZ, dirent.as_bytes_mut(), &self.block_device,),
                     DIRENT_SZ,
                 );
-                v.push(String::from(dirent.name()));
+                if !dirent.name().is_empty() {
+                    v.push(String::from(dirent.name()));
+                }
             }
             v
         })
@@ -181,6 +186,91 @@ impl Inode {
                 fs.dealloc_data(data_block);
             }
         });
+        block_cache_sync_all();
+    }
+}
+
+impl Inode {
+    /// Reverse the disk layout used by get_disk_inode_pos.
+    pub fn number(&self) -> u32 {
+        let base = self.fs.lock().get_disk_inode_pos(0).0 as usize;
+        (((self.block_id - base) * super::BLOCK_SZ + self.block_offset)
+            / core::mem::size_of::<DiskInode>()) as u32
+    }
+    fn entry(&self, dir: &DiskInode, offset: usize) -> DirEntry {
+        let mut entry = DirEntry::empty();
+        dir.read_at(offset, entry.as_bytes_mut(), &self.block_device);
+        entry
+    }
+    /// Count live names for a file in this directory.
+    pub fn links(&self, id: u32) -> u32 {
+        let _fs = self.fs.lock();
+        self.read_disk_inode(|dir| {
+            (0..dir.size as usize)
+                .step_by(DIRENT_SZ)
+                .filter(|&offset| {
+                    let e = self.entry(dir, offset);
+                    !e.name().is_empty() && e.inode_id() == id
+                })
+                .count() as u32
+        })
+    }
+    /// Insert another directory entry pointing at the same disk inode.
+    pub fn link(&self, old: &str, new: &str) -> bool {
+        if new.is_empty() || new.len() > 27 || new.contains('/') {
+            return false;
+        }
+        let mut fs = self.fs.lock();
+        let changed = self.modify_disk_inode(|dir| {
+            let Some(id) = self.find_inode_id(old, dir) else {
+                return false;
+            };
+            if self.find_inode_id(new, dir).is_some() {
+                return false;
+            }
+            let offset = (0..dir.size as usize)
+                .step_by(DIRENT_SZ)
+                .find(|&i| self.entry(dir, i).name().is_empty())
+                .unwrap_or(dir.size as usize);
+            if offset == dir.size as usize {
+                self.increase_size((offset + DIRENT_SZ) as u32, dir, &mut fs);
+            }
+            dir.write_at(
+                offset,
+                DirEntry::new(new, id).as_bytes(),
+                &self.block_device,
+            ) == DIRENT_SZ
+        });
+        if changed {
+            block_cache_sync_all();
+        }
+        changed
+    }
+    /// Remove only a name. Open file descriptions can outlive the last link.
+    pub fn unlink(&self, name: &str) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        let _fs = self.fs.lock();
+        let changed = self.modify_disk_inode(|dir| {
+            for offset in (0..dir.size as usize).step_by(DIRENT_SZ) {
+                if self.entry(dir, offset).name() == name {
+                    return dir.write_at(offset, DirEntry::empty().as_bytes(), &self.block_device)
+                        == DIRENT_SZ;
+                }
+            }
+            false
+        });
+        if changed {
+            block_cache_sync_all();
+        }
+        changed
+    }
+    /// Reclaim a file after its final name and open handle are gone.
+    pub fn reclaim(&self) {
+        let id = self.number();
+        self.clear();
+        self.fs.lock().release_inode(id);
         block_cache_sync_all();
     }
 }

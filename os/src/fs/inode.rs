@@ -31,6 +31,7 @@ pub struct OSInodeInner {
 impl OSInode {
     /// create a new inode in memory
     pub fn new(readable: bool, writable: bool, inode: Arc<Inode>) -> Self {
+        *OPEN.exclusive_access().entry(inode.number()).or_default() += 1;
         Self {
             readable,
             writable,
@@ -126,6 +127,16 @@ pub fn open_file(name: &str, flags: OpenFlags) -> Option<Arc<OSInode>> {
 }
 
 impl File for OSInode {
+    fn stat(&self) -> Option<super::Stat> {
+        let id = self.inner.exclusive_access().inode.number();
+        Some(super::Stat {
+            dev: 0,
+            ino: id as u64,
+            mode: super::StatMode::FILE,
+            nlink: ROOT_INODE.links(id),
+            pad: [0; 7],
+        })
+    }
     fn readable(&self) -> bool {
         self.readable
     }
@@ -156,4 +167,39 @@ impl File for OSInode {
         }
         total_write_size
     }
+}
+
+lazy_static! {
+    static ref OPEN: UPSafeCell<alloc::collections::BTreeMap<u32, usize>> =
+        unsafe { UPSafeCell::new(alloc::collections::BTreeMap::new()) };
+}
+fn reclaim_if_unused(inode: &Inode) {
+    let id = inode.number();
+    if !OPEN.exclusive_access().contains_key(&id) && ROOT_INODE.links(id) == 0 {
+        inode.reclaim();
+    }
+}
+impl Drop for OSInode {
+    fn drop(&mut self) {
+        let inner = self.inner.exclusive_access();
+        let id = inner.inode.number();
+        let mut open = OPEN.exclusive_access();
+        let count = open.get_mut(&id).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            open.remove(&id);
+            drop(open);
+            reclaim_if_unused(&inner.inode);
+        }
+    }
+}
+pub(crate) fn unlink(name: &str) -> isize {
+    let Some(inode) = ROOT_INODE.find(name) else {
+        return -1;
+    };
+    if !ROOT_INODE.unlink(name) {
+        return -1;
+    }
+    reclaim_if_unused(&inode);
+    0
 }
