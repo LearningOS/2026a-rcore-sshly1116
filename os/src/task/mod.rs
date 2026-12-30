@@ -202,3 +202,9 @@ pub fn current_trap_cx() -> &'static mut TrapContext {
 pub fn change_program_brk(size: i32) -> Option<usize> {
     TASK_MANAGER.change_current_program_brk(size)
 }
+
+pub(crate) fn with_current<T>(f: impl FnOnce(&mut TaskControlBlock, usize) -> T) -> T {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let id = inner.current_task;
+    f(&mut inner.tasks[id], id)
+}

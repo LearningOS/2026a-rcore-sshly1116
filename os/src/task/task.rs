@@ -8,6 +8,8 @@ use crate::trap::{trap_handler, TrapContext};
 
 /// The task control block (TCB) of a task.
 pub struct TaskControlBlock {
+    /// Number of calls per syscall, private to this application.
+    pub(crate) calls: [u32; 512],
     /// Save task context
     pub task_cx: TaskContext,
 
@@ -56,6 +58,7 @@ impl TaskControlBlock {
             MapPermission::R | MapPermission::W,
         );
         let task_control_block = Self {
+            calls: [0; 512],
             task_status,
             task_cx: TaskContext::goto_trap_return(kernel_stack_top),
             memory_set,
